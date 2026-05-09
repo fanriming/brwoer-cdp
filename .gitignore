@@ -1,0 +1,27 @@
+# Logs
+*.log
+npm-debug.log*
+
+# Runtime
+node_modules/
+package-lock.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Temp files
+tmp/
+temp/
+*.tmp
+
+# Site patterns (user data, not committed)
+# Keep the directory but individual files are user-specific
+references/site-patterns/*.md
+!references/site-patterns/.gitkeep

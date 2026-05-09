@@ -1,0 +1,24 @@
+{
+  "name": "browser-cdp",
+  "owner": {
+    "name": "fan"
+  },
+  "metadata": {
+    "description": "通过 Chrome DevTools Protocol (CDP) 操控浏览器进行网页操作"
+  },
+  "plugins": [
+    {
+      "name": "browser-cdp",
+      "description": "操控 Chrome 浏览器执行点击、滚动、表单填写、截图、执行 JavaScript 等操作",
+      "source": "./",
+      "category": "productivity",
+      "tags": [
+        "browser",
+        "cdp",
+        "chrome",
+        "automation",
+        "web"
+      ]
+    }
+  ]
+}

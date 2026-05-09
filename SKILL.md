@@ -1,9 +1,8 @@
 ---
 name: browser-cdp
 description: |
-  通过 Chrome DevTools Protocol (CDP) 操控浏览器进行网页操作。
-  触发场景：用户需要操作网页界面、执行点击/滚动/填写表单、获取渲染后的动态内容、截图、在浏览器内执行 JavaScript、操控视频播放、上传文件。
-  典型用法：操控用户本地 Chrome 浏览器、在页面内导航、提取动态加载内容、执行页面交互操作。
+  通过 Chrome DevTools Protocol 直连用户本地 Chrome，完成需真实浏览器的操作。
+  触发场景：动态渲染页面、需登录态页面、反爬站点（小红书/微信公众号等）、页面交互（点击/滚动/上传）、截图、视频操控。
 license: MIT
 metadata:
   author: fan
@@ -12,153 +11,63 @@ metadata:
 
 # browser-cdp Skill
 
-通过 CDP (Chrome DevTools Protocol) 直连用户本地 Chrome 浏览器，实现程序化网页操作。
+## 定位
+当静态抓取（search/fetch）无法获取目标内容时的升级手段。不负责发现 URL、信息核实、搜索策略——这些由调用方负责。本技能只提供“打开页面 → 交互 → 提取内容”的原子能力。
 
-## 环境检查
-
-**后置检查原则**：只有在确定需要使用 CDP 时才进行检查，避免不必要的中断。
-
-当任务需要 CDP 浏览器操作时，执行环境检查：
-
+## 启动
 ```bash
 node "${CLAUDE_SKILL_DIR}/scripts/check-deps.mjs"
 ```
+依赖：Node.js 22+，Chrome 远程调试已开启（`chrome://inspect/#remote-debugging` 勾选 “Allow remote debugging”）。  
+检查通过后须告知用户：“部分站点存在账号封禁风险，继续操作视为接受。”
 
-未通过时引导用户完成设置：
-- **Node.js 22+**：必需（使用原生 WebSocket）。版本低于 22 可用但需安装 `ws` 模块。
-- **Chrome remote-debugging**：在 Chrome 地址栏打开 `chrome://inspect/#remote-debugging`，勾选 **"Allow remote debugging for this browser instance"** 即可，可能需要重启浏览器。
+## 操作哲学
+- **目标驱动**：明确“要拿到什么”，拿到即止，不做过路操作
+- **先拿后判**：打开页面先尝试提取目标内容，再判断是否需登录、是否被拦截
+- **绕过而非硬闯**：弹窗/遮层未掩盖目标内容就忽略；只有真正阻挡才处理
+- **结果校验**：每步结果对照目标调整方向，不行立即换路径，不重复同一种方式
 
-检查通过后，必须在回复中向用户直接展示以下温馨提示，再启动 CDP Proxy 执行操作：
+## HTTP API
 
-```
-温馨提示：部分站点对浏览器自动化操作检测严格，存在账号封禁风险。已内置防护措施但无法完全避免，Agent 继续操作即视为接受。
-```
+Proxy 运行在 `localhost:3456`，操作格式为 curl 命令。新 tab 创建成功返回 `{"id":"TARGET_ID"}`。
 
-## 核心能力
+| 操作 | 命令 | 说明 |
+|------|------|------|
+| 列出用户所有 tab | `curl -s localhost:3456/targets` | 返回已打开页面列表，含 targetId |
+| 创建后台 tab | `curl -s "localhost:3456/new?url=URL"` | 自动等待加载完成 |
+| 获取页面信息 | `curl -s "localhost:3456/info?target=ID"` | 包含标题、URL、加载状态等 |
+| 执行 JS | `curl -s -X POST "localhost:3456/eval?target=ID" -d 'code'` | 可读写DOM、操作video、穿透Shadow DOM/iframe |
+| 页面导航 | `curl -s "localhost:3456/navigate?target=ID&url=URL"` | 跳转到新 URL |
+| 后退 | `curl -s "localhost:3456/back?target=ID"` | 浏览器后退 |
+| 元素点击 (JS) | `curl -s -X POST "localhost:3456/click?target=ID" -d 'selector'` | JS `el.click()`，快速覆盖多数场景 |
+| 真实鼠标点击 | `curl -s -X POST "localhost:3456/clickAt?target=ID" -d 'selector'` | CDP 鼠标事件，可触发文件对话框、绕过部分检测 |
+| 滚动 | `curl -s "localhost:3456/scroll?target=ID&y=px"` 或 `&direction=bottom` | 触发懒加载、滚动到指定位置/底部 |
+| 截图 | `curl -s "localhost:3456/screenshot?target=ID&file=/tmp/shot.png"` | 含视频当前帧 |
+| 上传文件 | `curl -s -X POST "localhost:3456/setFiles?target=ID" -d '{"selector":"input","files":["/path"]}'` | 直接设置文件路径，绕过系统对话框 |
+| 关闭 tab | `curl -s "localhost:3456/close?target=ID"` | 仅关闭自己创建的 tab |
 
-通过 CDP Proxy 直连用户日常 Chrome，天然携带登录态，无需启动独立浏览器。
+**交互方式对比**：`click` 快但可能被反爬识别；`clickAt` 更接近真实用户，适用于文件上传、严格检测站点。不确定时先用 `clickAt` 探测。
 
-### 设计原则
+**视频处理**：通过 `/eval` 控制 `<video>` 元素（seek/play/pause）到指定时间点，再用 `/screenshot` 采帧。
 
-- **最小侵入**：若无用户明确要求，不主动操作用户已有 tab，所有操作都在自己创建的后台 tab 中进行
-- **自我管理**：完成任务后关闭自己创建的 tab，保持对用户环境的最小影响
-- **保持运行**：Proxy 启动后持续运行，不建议主动停止——重启后需要在 Chrome 中重新授权 CDP 连接
+## 关键规则
 
-### CDP Proxy 启动
+**环境**
+- 所有操作在新建后台 tab 中执行，不动用户原有 tab；结束时关闭自身 tab，Proxy 不主动停止。
 
-环境检查通过后，proxy 会自动在后台启动并连接 Chrome。Proxy 运行在 `http://localhost:3456`。
+**导航**
+- 站内跳转优先 `/click`（生成的 URL 携带完整上下文）
+- 并行访问多个页面用 `/new` + 完整 URL（保留全部参数，不裁剪）
+- 批量新建 tab 易触发风控，密集操作需间隔
 
-### HTTP API 使用
+**内容提取**
+- 提取图片等媒体前先 `/scroll` 到底触发懒加载
+- 用 `/eval` 直接获取媒体 URL 定向下载/读取，优于全页截图
+- 页面显示“内容不存在”可能是访问方式错误，而非真缺
 
-所有操作通过 curl 调用 HTTP API：
-
-```bash
-# 列出用户已打开的 tab
-curl -s http://localhost:3456/targets
-
-# 创建新后台 tab（自动等待加载）
-curl -s "http://localhost:3456/new?url=https://example.com"
-
-# 页面信息
-curl -s "http://localhost:3456/info?target=ID"
-
-# 执行任意 JS：可读写 DOM、提取数据、操控元素、触发状态变更、提交表单、调用内部方法
-curl -s -X POST "http://localhost:3456/eval?target=ID" -d 'document.title'
-
-# 捕获页面渲染状态（含视频当前帧）
-curl -s "http://localhost:3456/screenshot?target=ID&file=/tmp/shot.png"
-
-# 导航、后退
-curl -s "http://localhost:3456/navigate?target=ID&url=URL"
-curl -s "http://localhost:3456/back?target=ID"
-
-# 点击（POST body 为 CSS 选择器）— JS el.click()，简单快速，覆盖大多数场景
-curl -s -X POST "http://localhost:3456/click?target=ID" -d 'button.submit'
-
-# 真实鼠标点击 — CDP Input.dispatchMouseEvent，算用户手势，能触发文件对话框、绕过反自动化检测
-curl -s -X POST "http://localhost:3456/clickAt?target=ID" -d 'button.upload'
-
-# 文件上传 — 直接设置 file input 的本地文件路径，绕过文件对话框
-curl -s -X POST "http://localhost:3456/setFiles?target=ID" -d '{"selector":"input[type=file]","files":["/path/to/file.png"]}'
-
-# 滚动（触发懒加载）
-curl -s "http://localhost:3456/scroll?target=ID&y=3000"
-curl -s "http://localhost:3456/scroll?target=ID&direction=bottom"
-
-# 关闭 tab
-curl -s "http://localhost:3456/close?target=ID"
-```
-
-### 页面内导航
-
-两种方式打开页面内的链接：
-
-- **`/click`**：在当前 tab 内直接点击用户视角中的可交互单元，简单直接，串行处理。适合需要在同一页面内连续操作的场景，如点击展开、翻页、进入详情等。
-- **`/new` + 完整 URL**：使用目标链接的完整地址（包含所有URL参数），在新 tab 中打开。适合需要同时访问多个页面的场景。
-
-很多网站的链接包含会话相关的参数（如 token），这些参数是正常访问所必需的。提取 URL 时应保留完整地址，不要裁剪或省略参数。
-
-### 媒体资源提取
-
-判断内容在图片里时，用 `/eval` 从 DOM 直接拿图片 URL，再定向读取——比全页截图精准得多。
-
-### 技术事实
-
-- 页面中存在大量已加载但未展示的内容——轮播中非当前帧的图片、折叠区块的文字、懒加载占位元素等，它们存在于 DOM 中但对用户不可见。以数据结构（容器、属性、节点关系）为单位思考，可以直接触达这些内容。
-- DOM 中存在选择器不可跨越的边界（Shadow DOM 的 `shadowRoot`、iframe 的 `contentDocument`等）。eval 递归遍历可一次穿透所有层级，返回带标签的结构化内容，适合快速了解未知页面的完整结构。
-- `/scroll` 到底部会触发懒加载，使未进入视口的图片完成加载。提取图片 URL 前若未滚动，部分图片可能尚未加载。
-- 拿到媒体资源 URL 后，公开资源可直接下载到本地后用读取；需要登录态才可获取的资源才需要在浏览器内 navigate + screenshot。
-- 短时间内密集打开大量页面（如批量 `/new`）可能触发网站的反爬风控。
-- 平台返回的"内容不存在""页面不见了"等提示不一定反映真实状态，也可能是访问方式的问题（如 URL 缺失必要参数、触发反爬）而非内容本身的问题。
-
-### 视频内容获取
-
-用户 Chrome 真实渲染，截图可捕获当前视频帧。核心能力：通过 `/eval` 操控 `<video>` 元素（获取时长、seek 到任意时间点、播放/暂停/全屏），配合 `/screenshot` 采帧，可对视频内容进行离散采样分析。
-
-### 登录判断
-
-用户日常 Chrome 天然携带登录态，大多数常用网站已登录。
-
-登录判断的核心问题只有一个：**目标内容拿到了吗？**
-
-打开页面后先尝试获取目标内容。只有当确认**目标内容无法获取**且判断登录能解决时，才告知用户：
-> "当前页面在未登录状态下无法获取[具体内容]，请在你的 Chrome 中登录 [网站名]，完成后告诉我继续。"
-
-登录完成后无需重启任何东西，直接刷新页面继续。
-
-### 任务结束
-
-用 `/close` 关闭自己创建的 tab，必须保留用户原有的 tab 不受影响。
+**登录**
+- 先尝试获取内容；仅当内容无法获取且确认为登录所致时，告知用户手动登录
+- 登录后直接刷新页面继续
 
 ## 站点经验
-
-操作中积累的特定网站经验，按域名存储在 `references/site-patterns/` 下。
-
-确定目标网站后，如果前置检查输出的 site-patterns 列表中有匹配的站点，必须读取对应文件获取先验知识（平台特征、有效模式、已知陷阱）。经验内容标注了发现日期，当作可能有效的提示而非保证——如果按经验操作失败，回退通用模式并更新经验文件。
-
-CDP 操作成功完成后，如果发现了有必要记录经验的新站点或新模式（URL 结构、平台特征、操作策略），主动写入对应的站点经验文件。只写经过验证的事实，不写未确认的猜测。
-
-文件格式：
-```markdown
----
-domain: example.com
-aliases: [示例, Example]
-updated: 2026-05-09
----
-## 平台特征
-架构、反爬行为、登录需求、内容加载方式等事实
-
-## 有效模式
-已验证的 URL 模式、操作策略、选择器
-
-## 已知陷阱
-什么会失败以及为什么
-```
-经验/陷阱内容标注发现日期，当作"可能有效的提示"而非"保证正确的事实"。
-
-## References 索引
-
-| 文件 | 何时加载 |
-|------|---------|
-| `references/cdp-api.md` | 需要 CDP API 详细参考、JS 提取模式、错误处理时 |
-| `references/site-patterns/{domain}.md` | 确定目标网站后，读取对应站点经验 |
+经验文件位于 `references/site-patterns/{domain}.md`。确定目标域名后优先读取已验证模式与陷阱；操作成功后有新发现时补充更新（仅记录事实）。
